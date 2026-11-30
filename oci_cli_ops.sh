@@ -487,8 +487,8 @@ _oci_throttle() {
 }
 
 # Script directory and cache paths
-readonly SCRIPT_VERSION="3.40.0"
-readonly SCRIPT_VERSION_DATE="2026-09-04"
+readonly SCRIPT_VERSION="3.41.0"
+readonly SCRIPT_VERSION_DATE="2026-11-30"
 readonly SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 readonly CACHE_DIR="${SCRIPT_DIR}/cache"
 ( umask 077 && mkdir -p "$CACHE_DIR" 2>/dev/null )
@@ -35384,7 +35384,41 @@ manage_compute_instances() {
             echo -e "${GRAY}Hidden columns: ${_hidden_cols[*]} — use 'col' to toggle${NC}"
         fi
         echo ""
-        
+
+        #-------------------------------------------------------------------
+        # Summary by Shape
+        #
+        # Counts come from the same $instances_json the list above renders,
+        # under the same "not TERMINATED" filter, so the figures always match
+        # the rows on screen — including when a '/' search has narrowed the
+        # list to a subset. Derived from the already-fetched JSON; no extra
+        # API call.
+        #-------------------------------------------------------------------
+        if [[ "${total_instances:-0}" -gt 0 ]]; then
+            _ui_subheader "Summary by Shape" 0
+            printf "  ${BOLD}%-36s %8s %9s${NC}\n" "SHAPE" "COUNT" "PERCENT"
+            echo -e "  ${GRAY}────────────────────────────────────────────────────────${NC}"
+
+            while IFS='|' read -r _sbs_shape _sbs_count; do
+                [[ -z "$_sbs_shape" ]] && continue
+                local _sbs_pct
+                _sbs_pct=$(_calc 1 "$_sbs_count * 100 / $total_instances") || _sbs_pct="0"
+                printf "  ${CYAN}%-36s${NC} ${WHITE}%8s${NC} %8s%%\n" \
+                    "${_sbs_shape:0:36}" "$_sbs_count" "$_sbs_pct"
+            done < <(jq -r '
+                .data[] |
+                select(.["lifecycle-state"] != "TERMINATED") |
+                .shape // "N/A"
+            ' <<< "$instances_json" 2>/dev/null | awk '{
+                shape = ($0 == "" || $0 == "N/A") ? "(unknown)" : $0
+                count[shape]++
+            } END {
+                for (k in count) printf "%s|%d\n", k, count[k]
+            }' | sort -t'|' -k2,2rn -k1,1)
+
+            echo ""
+        fi
+
         _ui_actions
         echo -e "  ${YELLOW}i#${NC} or ${YELLOW}ocid1...${NC} - View instance details (e.g., 'i1', 'i5', or paste OCID)"
         echo -e "  ${YELLOW}p${NC}          - View all instances with OCI properties (shape, mem, boot vol, cloud-init)"
