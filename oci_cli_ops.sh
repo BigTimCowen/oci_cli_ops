@@ -487,8 +487,8 @@ _oci_throttle() {
 }
 
 # Script directory and cache paths
-readonly SCRIPT_VERSION="3.41.0"
-readonly SCRIPT_VERSION_DATE="2026-11-30"
+readonly SCRIPT_VERSION="3.42.0"
+readonly SCRIPT_VERSION_DATE="2026-12-08"
 readonly SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 readonly CACHE_DIR="${SCRIPT_DIR}/cache"
 ( umask 077 && mkdir -p "$CACHE_DIR" 2>/dev/null )
@@ -2853,7 +2853,9 @@ fetch_capacity_topology() {
     if ! "${_ct_cmd[@]}" > "$topologies_json" 2>/dev/null; then
         rm -f "$topologies_json"
         log_warn "Failed to fetch capacity topologies"
-        _ui_policy_hint "read capacity-topologies in compartment"
+        # c5 calls `capacity-topology bare-metal-host list`, so the four Host API
+        # statements apply here alongside the capacity-topologies read.
+        _ui_policy_hint_host_api "read capacity-topologies in compartment"
         return 1
     fi
     
@@ -2980,6 +2982,10 @@ fetch_compute_hosts() {
         # API call failed — do NOT create cache so caller sees "failed to fetch"
         rm -f "$COMPUTE_HOST_CACHE" "$COMPUTE_HOST_JSON_CACHE"
         log_warn "Failed to fetch compute hosts (rc=$_rc)"
+        # Most failures here are a missing Host API policy, and these APIs return
+        # 404 NotAuthorizedOrNotFound either way — so name the policy rather than
+        # leaving the caller with only an exit code.
+        _ui_policy_hint_host_api
         return 1
     fi
 
@@ -5962,6 +5968,30 @@ _ui_policy_hint() {
     for stmt in "$@"; do
         echo -e "    ${GRAY}allow group <your-group> to ${stmt}${NC}"
     done
+}
+
+# Host API policy set — the four statements required to read the compute Host API
+# (c10 Compute Hosts, and the bare-metal-host/hpc-island/network-block calls under
+# c5 Capacity Topology). Centralized because it is needed at five call sites and
+# getting it wrong is expensive: the resource types are compute-bare-metal-hosts /
+# compute-hpc-islands / compute-network-blocks / compute-local-blocks, the verb is
+# `use`, and the scope is `tenancy`. Hints here previously named
+# "read compute-hosts in compartment", which is not a real resource type — a user
+# following that hint would write a policy that grants nothing and still get 404.
+#
+# Note 404 NotAuthorizedOrNotFound is indistinguishable from "no such resource" on
+# these APIs, so an empty result and a missing policy look identical. That is why
+# every empty/failed path shows this hint rather than only hard errors.
+#
+# Usage: _ui_policy_hint_host_api                      → the four statements
+#        _ui_policy_hint_host_api "manage x in tenancy" → four + extra statements
+_ui_policy_hint_host_api() {
+    _ui_policy_hint \
+        "use compute-bare-metal-hosts in tenancy" \
+        "use compute-hpc-islands in tenancy" \
+        "use compute-network-blocks in tenancy" \
+        "use compute-local-blocks in tenancy" \
+        "$@"
 }
 
 #--------------------------------------------------------------------------------
@@ -58274,7 +58304,7 @@ manage_capacity_topology() {
         if [[ ! -f "$CAPACITY_TOPOLOGY_CACHE" ]]; then
             echo -e "${RED}Failed to fetch capacity topology data${NC}"
             echo -e "  ${GRAY}If you expect topologies, verify IAM policy:${NC}"
-            _ui_policy_hint "read capacity-topologies in compartment"
+            _ui_policy_hint_host_api "read capacity-topologies in compartment"
             echo ""
             _ui_pause "return"
             return
@@ -60421,7 +60451,7 @@ manage_compute_hosts() {
             _step_finish
             echo -e "${RED}Failed to fetch compute host data${NC}"
             echo -e "  ${GRAY}If you expect hosts, verify IAM policy:${NC}"
-            _ui_policy_hint "read compute-hosts in compartment"
+            _ui_policy_hint_host_api
             echo ""
             _ui_pause "return"
             return
@@ -62277,7 +62307,7 @@ _attach_compute_host_to_group() {
 
     if [[ ! -f "$COMPUTE_HOST_CACHE" ]]; then
         echo -e "  ${RED}No compute host data available.${NC}"
-        _ui_policy_hint "read compute-hosts in tenancy"
+        _ui_policy_hint_host_api
         echo ""
         _ui_pause
         return
@@ -62455,7 +62485,8 @@ _attach_compute_host_to_group() {
     echo -e "  ${WHITE}Attach summary:${NC} ${GREEN}${_ok} succeeded${NC}, ${RED}${_fail} failed${NC} ${GRAY}(of ${_sel_total})${NC}"
     if [[ $_fail -gt 0 ]]; then
         echo ""
-        _ui_policy_hint "manage compute-hosts in tenancy" \
+        _ui_policy_hint_host_api \
+            "manage compute-bare-metal-hosts in tenancy" \
             "manage compute-host-groups in compartment"
     fi
     echo ""
@@ -62523,7 +62554,8 @@ _detach_compute_host_from_group() {
         echo -e "  ${RED}✗ Detach failed: ${WHITE}${bm_name}${NC}"
         echo -e "    ${RED}${_dt_result}${NC}"
         echo ""
-        _ui_policy_hint "manage compute-hosts in tenancy" \
+        _ui_policy_hint_host_api \
+            "manage compute-bare-metal-hosts in tenancy" \
             "manage compute-host-groups in compartment"
         echo -e "  ${GRAY}Note: Host must be in AVAILABLE or OCCUPIED state to detach.${NC}"
         log_action_result "FAILED" "Detach $bm_name from $hg_name"
