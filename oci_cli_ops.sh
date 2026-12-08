@@ -487,7 +487,7 @@ _oci_throttle() {
 }
 
 # Script directory and cache paths
-readonly SCRIPT_VERSION="3.42.0"
+readonly SCRIPT_VERSION="3.43.0"
 readonly SCRIPT_VERSION_DATE="2026-12-08"
 readonly SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 readonly CACHE_DIR="${SCRIPT_DIR}/cache"
@@ -5992,6 +5992,26 @@ _ui_policy_hint_host_api() {
         "use compute-network-blocks in tenancy" \
         "use compute-local-blocks in tenancy" \
         "$@"
+}
+
+# Tagging policy set. `manage tag-namespaces` covers both halves of what this
+# script does with tags — listing/applying existing ones AND creating the
+# ComputeInstanceHostActions namespace and its tag definition (c7 bootstrap).
+# `use` would be enough to apply a tag but NOT to create the namespace, and
+# manage subsumes use, so one statement is recommended over two.
+#
+# Tag definitions are governed by the tag-namespaces resource type — there is no
+# separate `tags` type to grant.
+#
+# Applying a defined tag needs permission on BOTH sides: the namespace (here) and
+# write access to the resource being tagged. `oci compute instance update
+# --defined-tags` fails with neither half named, so apply paths pass the instance
+# statement as an extra argument rather than relying on this one alone.
+#
+# Usage: _ui_policy_hint_tagging                                   → namespace only
+#        _ui_policy_hint_tagging "manage instances in compartment" → + instance write
+_ui_policy_hint_tagging() {
+    _ui_policy_hint "manage tag-namespaces in tenancy" "$@"
 }
 
 #--------------------------------------------------------------------------------
@@ -35874,6 +35894,7 @@ manage_compute_instances() {
                             _log_masked "$cdt_log_file" "SUCCESS: Tagged ${tv_name} ${tag_namespace}.${tag_key}=${applied_tag}"
                         else
                             echo -e "  ${YELLOW}⚠ Tag failed (non-fatal): ${tag_result}${NC}"
+                            _ui_policy_hint_tagging "manage instances in compartment"
                             _log_masked "$cdt_log_file" "WARNING: Tag failed for ${tv_name}: ${tag_result}"
                             # Check if namespace doesn't exist
                             if echo "$tag_result" | grep -qi "TagDefinition\|TagNamespace\|does not exist"; then
@@ -40420,6 +40441,9 @@ tag_instance_unhealthy() {
             echo -e "${RED}✗ Failed to tag instance:${NC}"
             echo "$tag_result"
         log_action_result "FAILED" "Failed to tag instance $display_name"
+        # Applying a defined tag needs the namespace AND instance write; the API
+        # error names neither half, so show both.
+        _ui_policy_hint_tagging "manage instances in compartment"
         
         # Check if it's a tag namespace issue
         if echo "$tag_result" | grep -qi "TagDefinition\|TagNamespace\|does not exist"; then
@@ -70940,6 +70964,7 @@ create_gpu_tagging_namespace() {
         _create_gpu_tag "$namespace_ocid" "$home_region" "$debug_flag"
     else
         echo -e "${RED}✗ Failed to create namespace${NC}"
+        _ui_policy_hint_tagging
         echo -e "${GRAY}Error: $ns_result${NC}"
         log_action_result "FAILED" "Namespace creation failed"
     fi
@@ -71002,6 +71027,7 @@ _create_gpu_tag() {
         log_action_result "SUCCESS" "Tag ${GPU_TAG_NAME} created: ${tag_ocid}"
     else
         echo -e "${RED}✗ Failed to create tag${NC}"
+        _ui_policy_hint_tagging
         echo -e "${GRAY}Error: $tag_result${NC}"
         log_action_result "FAILED" "Tag creation failed"
     fi
